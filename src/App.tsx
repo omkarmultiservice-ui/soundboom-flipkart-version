@@ -12,7 +12,7 @@ import { InterpreterConsole } from './components/InterpreterConsole';
 import { LiveConcerts } from './components/LiveConcerts';
 import { PlayerBar } from './components/PlayerBar';
 import { SetupNotice } from './components/SetupNotice';
-import { ShoppingPage } from './components/ShoppingPage';
+import { ShoppingSearchPage } from './components/ShoppingSearchPage';
 import { TrackList } from './components/TrackList';
 import { YouTubeSearchPage } from './components/YouTubeSearchPage';
 import {
@@ -561,7 +561,7 @@ export default function App() {
           { id: 'devotional', label: 'Devotional & Old Marathi' },
           { id: 'concerts', label: 'Live Concerts' },
           { id: 'youtube', label: 'Youtube Search' },
-          { id: 'shopping', label: 'Shopping' },
+          { id: 'shopping-search', label: 'Shopping Search' },
           { id: 'genres', label: 'Genres' },
           { id: 'popular', label: 'Popular' },
           { id: 'library', label: 'Library' },
@@ -1107,8 +1107,15 @@ export default function App() {
         )}
 
 
-        {/* ==================== SHOPPING VIEW ==================== */}
-        {activeView === 'shopping' && <ShoppingPage />}
+        {/* ==================== SHOPPING SEARCH VIEW ==================== */}
+        {activeView === 'shopping-search' && (
+          <ShoppingSearchPage
+            authStatus={authStatus}
+            selectedLanguage={selectedLanguage}
+            onLanguageChange={handleLanguageChange}
+            onAudioOutputChange={handleAudioOutputChange}
+          />
+        )}
 
       </main>
 

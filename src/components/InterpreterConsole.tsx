@@ -126,20 +126,33 @@ export function InterpreterConsole({
       setOutputs(outList);
 
       const btIn = inList.find((d) => d.likelyBluetooth);
-      if (btIn && !selectedInputId) {
-        setSelectedInputId(btIn.deviceId);
-        setBtDeviceName(btIn.label);
-      } else if (!selectedInputId && inList[0]) {
-        setSelectedInputId(inList[0].deviceId);
+      const inputStillExists = Boolean(
+        selectedInputId && inList.some((d) => d.deviceId === selectedInputId),
+      );
+      if (!inputStillExists) {
+        if (btIn) {
+          setSelectedInputId(btIn.deviceId);
+          setBtDeviceName(btIn.label);
+        } else {
+          setSelectedInputId(inList[0]?.deviceId || '');
+          setBtDeviceName(null);
+        }
       }
 
       const btOut = outList.find((d) => d.likelyBluetooth);
-      if (btOut && !selectedOutputId) {
-        setSelectedOutputId(btOut.deviceId);
-        onAudioOutputChange(btOut.deviceId, btOut.label);
-      } else if (!selectedOutputId && outList[0]) {
-        setSelectedOutputId(outList[0].deviceId);
-        onAudioOutputChange(outList[0].deviceId, btIn?.label || null);
+      const outputStillExists = Boolean(
+        selectedOutputId && outList.some((d) => d.deviceId === selectedOutputId),
+      );
+      if (!outputStillExists) {
+        if (btOut) {
+          setSelectedOutputId(btOut.deviceId);
+          onAudioOutputChange(btOut.deviceId, btOut.label);
+        } else if (outList[0]) {
+          setSelectedOutputId(outList[0].deviceId);
+          onAudioOutputChange(outList[0].deviceId, btIn?.label || null);
+        } else {
+          setSelectedOutputId('');
+        }
       }
     } catch {
       // Ignore enumeration errors before permission
@@ -321,7 +334,7 @@ export function InterpreterConsole({
     async (transcriptText: string) => {
       const cleaned = transcriptText.trim();
       if (!cleaned) {
-        setError('No voice instruction was captured. Please try speaking again.');
+        setError('No speech was detected in the recording. Check your microphone volume and try speaking clearly for 2-3 seconds, or type your request below.');
         return;
       }
 
@@ -384,10 +397,29 @@ export function InterpreterConsole({
     }
 
     try {
-      const constraints: MediaStreamConstraints = {
-        audio: selectedInputId ? { deviceId: { exact: selectedInputId } } : true,
-      };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      let stream: MediaStream;
+      if (selectedInputId && selectedInputId !== 'default') {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { deviceId: { exact: selectedInputId } },
+          });
+        } catch (deviceErr: any) {
+          if (
+            deviceErr?.name === 'NotFoundError' ||
+            deviceErr?.name === 'OverconstrainedError' ||
+            deviceErr?.name === 'DevicesNotFoundError'
+          ) {
+            // Selected mic/Bluetooth device disconnected or changed ID — fall back to system default mic automatically.
+            setSelectedInputId('');
+            setBtDeviceName(null);
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } else {
+            throw deviceErr;
+          }
+        }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       streamRef.current = stream;
 
       // Refresh labels once mic permission is granted
@@ -435,7 +467,7 @@ export function InterpreterConsole({
           setLiveTranscript(combined);
         };
         rec.onerror = () => {
-          // ElevenLabs STT handles recording even if browser SpeechRecognition errors
+          // Server STT (ElevenLabs Scribe / Cloudflare Whisper) handles recording even if browser SpeechRecognition errors
         };
         try {
           rec.start();
@@ -445,23 +477,42 @@ export function InterpreterConsole({
         }
       }
 
-      // Record audio for ElevenLabs Scribe STT
-      const recorder = new MediaRecorder(stream);
+      // Pick best supported audio recording MIME type across browsers
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t))
+          : undefined;
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || mimeType || 'audio/webm' });
+
+        // Give browser SpeechRecognition a brief moment to emit its final result before stopping it.
+        const activeRec = recognitionRef.current;
+        if (activeRec) {
+          recognitionRef.current = null;
+          try {
+            activeRec.stop();
+          } catch {
+            // Ignore already stopped
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 350));
+        }
+
         stopMeterAndStream();
         setListening(false);
 
-        // Prefer ElevenLabs Scribe STT if configured
-        if (authStatus?.elevenLabsConfigured && blob.size > 800) {
+        let sttErrorDetail = '';
+        // Always attempt unified server STT endpoint: ElevenLabs Scribe primary + Cloudflare Workers AI Whisper fallback
+        if (blob.size > 150) {
           setProcessing(true);
           try {
             const audioBase64 = await blobToBase64(blob);
-            const sttResp = await fetch('/api/elevenlabs/stt', {
+            const sttResp = await fetch('/api/youtube/stt', {
               method: 'POST',
               credentials: 'include',
               headers: { 'Content-Type': 'application/json' },
@@ -471,29 +522,52 @@ export function InterpreterConsole({
                 languageCode: selectedLanguage.code,
               }),
             });
-            const sttData = (await sttResp.json()) as { text?: string; error?: string };
-            if (sttResp.ok && sttData.text) {
-              await processTranscript(sttData.text);
+            const sttData = (await sttResp.json().catch(() => ({}))) as {
+              text?: string;
+              error?: string;
+              code?: string;
+            };
+            if (sttResp.ok && sttData.text?.trim()) {
+              await processTranscript(sttData.text.trim());
               return;
             }
+            if (sttData.error && sttData.code !== 'VOICE_STT_NOT_CONFIGURED') {
+              sttErrorDetail = sttData.error;
+            }
           } catch {
-            // Fall through to browser transcript if available
+            sttErrorDetail = 'Could not reach the voice transcription service.';
           }
           setProcessing(false);
         }
 
-        await processTranscript(speechTranscriptRef.current);
+        if (speechTranscriptRef.current.trim()) {
+          await processTranscript(speechTranscriptRef.current);
+          return;
+        }
+
+        if (sttErrorDetail) {
+          setError(sttErrorDetail);
+          return;
+        }
+
+        await processTranscript('');
       };
 
-      recorder.start(250);
+      recorder.start(200);
       setListening(true);
     } catch (err: any) {
       stopMeterAndStream();
       setListening(false);
+      setSelectedInputId('');
+      setBtDeviceName(null);
+      const isNotFound =
+        err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError';
       setError(
         err?.name === 'NotAllowedError'
           ? 'Microphone permission was denied. Allow microphone access to listen over Bluetooth.'
-          : err?.message || 'Unable to open selected audio input.',
+          : isNotFound
+            ? 'No active microphone was detected. Connect a microphone or Bluetooth headset and click Refresh Devices, or type your request below.'
+            : err?.message || 'Unable to open selected audio input.',
       );
     }
   };
@@ -501,6 +575,11 @@ export function InterpreterConsole({
   const stopListening = () => {
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== 'inactive') {
+      try {
+        rec.requestData();
+      } catch {
+        // Ignore if unsupported
+      }
       rec.stop();
     } else {
       stopMeterAndStream();

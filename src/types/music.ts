@@ -207,33 +207,20 @@ export interface ShoppingProduct {
   sourceQuery: string;
 }
 
-export interface ShoppingSubSection {
-  id: string;
-  title: string;
-  description: string;
-  products: ShoppingProduct[];
-  error?: string;
-}
-
-export interface ShoppingCategory {
-  id: 'fashion' | 'electronics' | 'tvs';
-  title: string;
-  subtitle: string;
-  sections: ShoppingSubSection[];
-  totalProducts: number;
-}
-
-export interface ShoppingCatalogResponse {
+export interface ShoppingSearchResponse {
   configured: boolean;
-  fetchedAt: string;
   affiliateAttached: boolean;
-  categories: ShoppingCategory[];
-  warnings?: string[];
+  query: string;
+  filter: string;
+  effectiveQuery: string;
+  filterApplied: boolean;
+  total: number;
+  products: ShoppingProduct[];
   error?: string;
   code?: string;
 }
 
-export type AppView = 'discover' | 'devotional' | 'concerts' | 'youtube' | 'genres' | 'popular' | 'library' | 'shopping' | 'interpreter';
+export type AppView = 'discover' | 'devotional' | 'concerts' | 'youtube' | 'shopping-search' | 'genres' | 'popular' | 'library' | 'interpreter';
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0:00';
